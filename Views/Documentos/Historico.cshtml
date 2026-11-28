@@ -744,6 +744,13 @@ else
                 .catch(e => console.error('Erro ao buscar documento:', e));
         }
 
+        function editarDocumento(id) {
+            const documento = documentos.find(item => item.id === id);
+            if (!documento) return;
+            sessionStorage.setItem('documentoParaEditar', JSON.stringify(documento));
+            window.location.href = '/Home/Index';
+        }
+
         function abrirModalVer(doc) {
             const status = rotulosStatus[doc.status] || doc.status;
             let d = {};
@@ -866,6 +873,9 @@ let html = `
             }
 
             html += `
+                    <div style="margin-top:16px;text-align:right;">
+                        <button type="button" class="btn btn-warning" onclick="editarDocumento(${doc.id})">✏️ Editar documento</button>
+                    </div>
                     </div>
                     
                     <!-- Footer -->

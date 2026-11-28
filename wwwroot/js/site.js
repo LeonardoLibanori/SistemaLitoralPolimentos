@@ -240,6 +240,7 @@ document.addEventListener('click', (e) => {
 async function gerarPdfComTrava(btn, gerarPdf) {
     if (!btn || btn.dataset.travado === '1') return;
     btn.dataset.travado = '1';
+    janelaPdfGeracao = window.open('about:blank', '_blank');
     const htmlOriginal = btn.innerHTML;
     btn.disabled = true;
     btn.innerHTML = '⏳ Gerando PDF...';
@@ -249,6 +250,8 @@ async function gerarPdfComTrava(btn, gerarPdf) {
         console.error(e);
         mostrarMensagemErro('Erro ao gerar o PDF.');
     } finally {
+        if (janelaPdfGeracao && !janelaPdfGeracao.closed) janelaPdfGeracao.close();
+        janelaPdfGeracao = null;
         btn.innerHTML = htmlOriginal;
         btn.disabled = false;
         btn.dataset.travado = '0';
@@ -257,8 +260,126 @@ async function gerarPdfComTrava(btn, gerarPdf) {
 
 // ================= GERADOR DE PDF (ORÇAMENTO) =================
 let lastPdfBlob = null;
+let janelaPdfGeracao = null;
+let documentoEmEdicao = null;
+
+function capturarCamposDocumento(tipo) {
+    const idSecao = tipo === 'Orcamento' ? 'paginaOrcamento' : tipo === 'Recibo' ? 'paginaRecibo' : 'paginaContrato';
+    const secao = document.getElementById(idSecao);
+    const campos = {};
+    secao?.querySelectorAll('input[id], textarea[id], select[id]').forEach(campo => {
+        campos[campo.id] = campo.type === 'checkbox' ? { checked: campo.checked } : { value: campo.value };
+    });
+    if (tipo === 'Contrato') campos.servicos = [...(secao?.querySelectorAll('.c_servico') || [])].map(campo => campo.value);
+    return campos;
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    const salvo = sessionStorage.getItem('documentoParaEditar');
+    if (!salvo || typeof irPara !== 'function') return;
+    try {
+        const documento = JSON.parse(salvo);
+        const secao = documento.tipo === 'Orcamento' ? 'orcamento' : documento.tipo === 'Recibo' ? 'recibo' : 'contrato';
+        const dados = JSON.parse(documento.conteudo || '{}');
+        irPara(secao);
+        documentoEmEdicao = { id: documento.id, tipo: documento.tipo };
+
+        const campos = dados.campos || {};
+        if (secao === 'orcamento') {
+            campos.cliente ||= { value: dados.cliente || documento.cliente };
+            campos.enderecoOrcamento ||= { value: dados.endereco || '' };
+            campos.descricao ||= { value: dados.descricao || '' };
+            campos.valor ||= { value: dados.valor || '' };
+            campos.prazo ||= { value: dados.prazo || '' };
+            campos.formaPagamento ||= { value: dados.formaPagamento || '' };
+        } else if (secao === 'recibo') {
+            campos.r_cliente ||= { value: dados.cliente || documento.cliente };
+            campos.r_cpf ||= { value: dados.documento || '' };
+            campos.r_tipo_doc ||= { value: dados.tipoDocumento || 'cpf' };
+            campos.r_endereco ||= { value: dados.endereco || '' };
+            campos.r_servico ||= { value: dados.servico || '' };
+            campos.r_valor ||= { value: dados.valor || '' };
+            campos.r_pagamento ||= { value: dados.formaPagamento || '' };
+        } else {
+            campos.c_nome ||= { value: dados.cliente || documento.cliente };
+            campos.c_valor ||= { value: dados.valor || '' };
+            campos.c_forma_pagamento ||= { value: dados.formaPagamento || '' };
+            if (!campos.servicos) campos.servicos = (dados.servicos || '').split('; ').filter(Boolean);
+        }
+
+        if (secao === 'contrato' && Array.isArray(campos.servicos) && campos.servicos.length) {
+            const container = document.getElementById('servicosContainer');
+            if (container) {
+                container.innerHTML = '';
+                campos.servicos.forEach((valor, indice) => {
+                    const item = document.createElement('div');
+                    item.className = 'servico-item';
+                    item.innerHTML = `<label>Serviço ${indice + 1}:</label><textarea class="c_servico"></textarea><button type="button" onclick="removerServico(this)" class="btn btn-danger">Remover</button>`;
+                    item.querySelector('textarea').value = valor;
+                    container.appendChild(item);
+                });
+            }
+        }
+        Object.entries(campos).forEach(([id, dado]) => {
+            if (id === 'servicos') return;
+            const campo = document.getElementById(id);
+            if (!campo) return;
+            if (campo.type === 'checkbox') campo.checked = Boolean(dado.checked);
+            else campo.value = dado.value ?? '';
+            campo.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        sessionStorage.removeItem('documentoParaEditar');
+        mostrarMensagemSucesso('Documento carregado. Edite os campos e gere o PDF para salvar as alterações.');
+    } catch (erro) {
+        console.error('Não foi possível abrir o documento para edição.', erro);
+        sessionStorage.removeItem('documentoParaEditar');
+    }
+});
+
+function abrirPdf(blob, nome) {
+    const url = URL.createObjectURL(blob);
+    if (janelaPdfGeracao && !janelaPdfGeracao.closed) {
+        janelaPdfGeracao.location.href = url;
+        janelaPdfGeracao = null;
+    } else {
+        const aba = window.open(url, '_blank');
+        if (!aba) {
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = nome;
+            link.click();
+        }
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+async function compartilharPdf(blob, nome, mensagem) {
+    if (!blob) return alert('Gere o PDF antes de compartilhar.');
+    const arquivo = new File([blob], nome, { type: 'application/pdf' });
+    if (navigator.share && navigator.canShare?.({ files: [arquivo] })) {
+        try {
+            await navigator.share({ files: [arquivo], title: nome, text: mensagem });
+            return;
+        } catch (erro) {
+            if (erro.name === 'AbortError') return;
+            console.warn('Compartilhamento nativo falhou; usando WhatsApp.', erro);
+        }
+    }
+    const url = URL.createObjectURL(blob);
+    const download = document.createElement('a');
+    download.href = url;
+    download.download = nome;
+    download.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    const whatsapp = document.createElement('a');
+    whatsapp.href = `https://wa.me/?text=${encodeURIComponent(`${mensagem}\n\nO PDF foi baixado. Anexe o arquivo ${nome} na conversa.`)}`;
+    whatsapp.target = '_blank';
+    whatsapp.rel = 'noopener';
+    whatsapp.click();
+}
 
 async function gerarPdfOrcamento() {
+    if (!window.jspdf?.jsPDF) return alert('A biblioteca de PDF não carregou. Tente novamente com a conexão disponível.');
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF({ unit: "pt", format: "a4" });
     let y = 40;
@@ -368,12 +489,12 @@ async function gerarPdfOrcamento() {
                 descricao: descricao,
                 valor: valor,
                 prazo: prazo,
-                formaPagamento: displayedForma
+                formaPagamento: displayedForma,
+                campos: capturarCamposDocumento('Orcamento')
             })
         });
 
-        const url = URL.createObjectURL(lastPdfBlob);
-        window.open(url);
+        abrirPdf(lastPdfBlob, 'Orcamento.pdf');
         const btnShare = document.getElementById("btnShare");
         if (btnShare) btnShare.style.display = "block";
     } catch (e) {
@@ -384,6 +505,9 @@ async function gerarPdfOrcamento() {
 
 // ================= COMPARTILHAR =================
 function shareOrcamento() {
+    const nomeClienteAtual = document.getElementById('cliente').value || 'Cliente';
+    return compartilharPdf(lastPdfBlob, `Orcamento - ${nomeClienteAtual}.pdf`, `Orçamento - Litoral Polimentos\nCliente: ${nomeClienteAtual}`);
+    /* fallback antigo removido abaixo */
     if (!lastPdfBlob) return alert('Gere o PDF antes de compartilhar!');
     const nomeCliente = document.getElementById('cliente').value || 'Cliente';
     const file = new File([lastPdfBlob], `Orçamento - ${nomeCliente}.pdf`, { type: 'application/pdf' });
@@ -404,6 +528,9 @@ function shareOrcamento() {
 let reciboPdfBlob = null;
 
 function shareRecibo() {
+    const nomeClienteAtual = document.getElementById('r_cliente').value || 'Cliente';
+    return compartilharPdf(reciboPdfBlob, `Recibo - ${nomeClienteAtual}.pdf`, `Recibo - Litoral Polimentos\nCliente: ${nomeClienteAtual}`);
+    /* fallback antigo removido abaixo */
     if (!reciboPdfBlob) return alert('Gere o PDF antes de compartilhar!');
     const nomeCliente = document.getElementById('r_cliente').value || 'Cliente';
     const file = new File([reciboPdfBlob], `Recibo - ${nomeCliente}.pdf`, { type: 'application/pdf' });
@@ -424,6 +551,9 @@ function shareRecibo() {
 let contratoPdfBlob = null;
 
 function shareContrato() {
+    const nomeClienteAtual = document.getElementById('c_nome').value || 'Cliente';
+    return compartilharPdf(contratoPdfBlob, `Contrato - ${nomeClienteAtual}.pdf`, `Contrato - Litoral Polimentos\nCliente: ${nomeClienteAtual}`);
+    /* fallback antigo removido abaixo */
     if (!contratoPdfBlob) return alert('Gere o PDF antes de compartilhar!');
     const nomeCliente = document.getElementById('c_nome').value || 'Cliente';
     const file = new File([contratoPdfBlob], `Contrato - ${nomeCliente}.pdf`, { type: 'application/pdf' });
@@ -443,6 +573,7 @@ function shareContrato() {
 
 // ================= GERADOR DE PDF (RECIBO) =================
 async function gerarPdfRecibo() {
+    if (!window.jspdf?.jsPDF) return alert('A biblioteca de PDF não carregou. Tente novamente com a conexão disponível.');
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF({ unit: "pt", format: "a4" });
     let y = 40;
@@ -698,12 +829,12 @@ async function gerarPdfRecibo() {
                 endereco: endereco,
                 servico: servico,
                 valor: valor,
-                formaPagamento: formaText
+                formaPagamento: formaText,
+                campos: capturarCamposDocumento('Recibo')
             })
         });
 
-        const url = URL.createObjectURL(reciboPdfBlob);
-        window.open(url);
+        abrirPdf(reciboPdfBlob, 'Recibo.pdf');
         const btn = document.getElementById('btnShareRecibo');
         if (btn) btn.style.display = 'block';
     } catch (e) {
@@ -714,6 +845,7 @@ async function gerarPdfRecibo() {
 
 // ================= GERADOR DE PDF (CONTRATO) =================
 async function gerarPdfContrato() {
+    if (!window.jspdf?.jsPDF) return alert('A biblioteca de PDF não carregou. Tente novamente com a conexão disponível.');
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF({ unit: "pt", format: "a4" });
     let y = 40;
@@ -866,12 +998,12 @@ async function gerarPdfContrato() {
                 cliente: nomeClienteContrato,
                 servicos: servicosTexto,
                 valor: getVal("c_valor"),
-                formaPagamento: getVal("c_forma_pagamento")
+                formaPagamento: getVal("c_forma_pagamento"),
+                campos: capturarCamposDocumento('Contrato')
             })
         });
 
-        const url = URL.createObjectURL(contratoPdfBlob);
-        window.open(url);
+        abrirPdf(contratoPdfBlob, 'Contrato.pdf');
         const btn = document.getElementById('btnShareContrato');
         if (btn) btn.style.display = 'block';
     } catch (e) {
@@ -895,7 +1027,9 @@ function extrairValorNumerico(valorStr) {
 
 async function salvarDocumentoBanco(tipoDocumento, dados) {
     try {
-        const response = await fetch('/Home/SalvarDocumento', {
+        const editando = documentoEmEdicao && documentoEmEdicao.tipo === tipoDocumento;
+        const endpoint = editando ? `/Home/AtualizarDocumento/${documentoEmEdicao.id}` : '/Home/SalvarDocumento';
+        const response = await fetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -917,6 +1051,10 @@ async function salvarDocumentoBanco(tipoDocumento, dados) {
 
         const resultado = await response.json();
         console.log(`Documento ${tipoDocumento} salvo no banco. ID: ${resultado.id}`);
+        if (editando) {
+            documentoEmEdicao = null;
+            mostrarMensagemSucesso('Documento atualizado no histórico.');
+        }
 
     } catch (e) {
         // Não bloqueia a geração do PDF se o banco falhar

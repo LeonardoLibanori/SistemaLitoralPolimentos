@@ -286,6 +286,39 @@ namespace SistemaLitoralPolimentos.Controllers
 
         [HttpPost]
         [IgnoreAntiforgeryToken]
+        public async Task<IActionResult> AtualizarDocumento(int id, [FromBody] SalvarDocumentoRequest request)
+        {
+            if (request == null || string.IsNullOrWhiteSpace(request.TipoDocumento))
+                return BadRequest(new { erro = "Dados inválidos." });
+
+            var documento = await _db.Documentos.Include(d => d.Cliente)
+                .FirstOrDefaultAsync(d => d.Id == id);
+            if (documento == null) return NotFound(new { erro = "Documento não encontrado." });
+            if (!string.Equals(documento.TipoDocumento, request.TipoDocumento, StringComparison.OrdinalIgnoreCase))
+                return BadRequest(new { erro = "O tipo do documento não pode ser alterado." });
+
+            var cliente = documento.Cliente;
+            if (cliente == null)
+            {
+                cliente = new Cliente { Nome = request.NomeCliente ?? "Cliente não informado", DataCadastro = DateTime.Now };
+                _db.Clientes.Add(cliente);
+                documento.Cliente = cliente;
+            }
+            else
+            {
+                cliente.Nome = request.NomeCliente ?? cliente.Nome;
+                cliente.Telefone = request.TelefoneCliente ?? cliente.Telefone;
+                cliente.Endereco = request.EnderecoCliente ?? cliente.Endereco;
+            }
+
+            documento.Valor = request.Valor;
+            documento.ConteudoJson = request.ConteudoJson ?? "{}";
+            await _db.SaveChangesAsync();
+            return Ok(new { id = documento.Id, mensagem = "Documento atualizado." });
+        }
+
+        [HttpPost]
+        [IgnoreAntiforgeryToken]
         public IActionResult SalvarHistorico([FromBody] JsonElement dados) => Ok();
 
         [HttpPost]
